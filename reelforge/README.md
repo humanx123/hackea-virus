@@ -39,6 +39,22 @@ En la TUI (flechas + Enter, Esc para volver):
 3. **Skills** — catálogo de los 15 repos, instalar/desinstalar cada skill en Claude Code.
 4. **Doctor** — verifica dependencias.
 
+### GUI de escritorio (Windows)
+
+```powershell
+npm run gui
+```
+
+Ventana nativa (Electron) con todo lo de la TUI:
+
+- **Proyectos**: lista lateral, asistente de nuevo reel con la base de hooks virales (rellena los huecos `[placeholder]`).
+- **Vista previa en vivo**: la composición HyperFrames se carga escalada al formato (9:16, 1:1…) y se controla con play/pausa y una barra para recorrer la línea de tiempo GSAP.
+- **Contenido**: edita título, formato, tema, hook, guion y CTA; guarda datos o regenera la plantilla.
+- **IA + skills**: elige skills del catálogo como pipeline y genera con Claude (mejorar, reconstruir, subtítulos karaoke o instrucción libre).
+- **Render**: validar, snapshot, preview en navegador y render a mp4/webm/mov/gif; reproduce las salidas dentro de la app.
+- **FFmpeg**: exportar por plataforma, subtítulos quemados, miniatura, música con ducking, recorte y reencuadre.
+- **Skills / Doctor**: clonar repos, instalar/desinstalar skills y revisar dependencias. Todo comando largo se ve en el registro inferior y se puede cancelar.
+
 ### CLI sin TUI
 
 ```bash

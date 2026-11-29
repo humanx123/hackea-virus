@@ -6,7 +6,8 @@ export function runStreaming(cmd, args, { cwd, env, onLine = () => {}, signal } 
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, {
       cwd,
-      env: { ...process.env, ...QUIET_ENV, ...env },
+      // Inside Electron, process.execPath is electron.exe; this flag makes it run the script as plain Node.
+      env: { ...process.env, ...QUIET_ENV, ...(process.versions.electron && cmd === process.execPath ? { ELECTRON_RUN_AS_NODE: '1' } : {}), ...env },
       windowsHide: true,
       signal,
     });
