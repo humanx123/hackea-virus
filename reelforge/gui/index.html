@@ -41,7 +41,10 @@
         <label class="span2">Guion <span class="muted tiny">una frase por línea o separada por punto</span><textarea name="script" rows="5" placeholder="Uno. Dos. Tres."></textarea></label>
         <label>CTA<input name="cta" value="Síguenos para más" /></label>
         <label>Usuario<input name="handle" value="@tucuenta" /></label>
-        <div class="span2 actions"><button class="primary" type="submit">Crear proyecto</button></div>
+        <div class="span2 actions">
+          <button class="ghost" type="button" id="new-chat">💬 Empezar con el chat (sólo título)</button>
+          <button class="primary" type="submit">Crear proyecto</button>
+        </div>
       </form>
       <div id="hooks-panel" class="card hidden">
         <div class="row between"><h3>Base de hooks virales</h3><input id="hook-search" placeholder="Buscar…" /></div>
@@ -70,13 +73,30 @@
         </div>
         <div class="panel-col">
           <nav class="tabs">
-            <button data-tab="edit" class="active">Contenido</button>
+            <button data-tab="chat" class="active">💬 Guía IA</button>
+            <button data-tab="edit">Contenido</button>
             <button data-tab="ai">IA + skills</button>
             <button data-tab="render">Render</button>
             <button data-tab="tools">FFmpeg</button>
           </nav>
 
-          <div class="tab" id="tab-edit">
+          <div class="tab chat" id="tab-chat">
+            <div class="chat-head row between">
+              <ol id="chat-stages" class="stages"></ol>
+              <button class="ghost small" id="chat-reset" title="Borrar la conversación">↺ Reiniciar</button>
+            </div>
+            <div id="chat-msgs" class="chat-msgs"></div>
+            <div id="chat-chips" class="chips"></div>
+            <div class="chat-input">
+              <textarea id="chat-input" rows="2" placeholder="Cuéntame tu idea… (Enter envía, Shift+Enter salto de línea)"></textarea>
+              <div class="col">
+                <button class="primary" id="chat-send">Enviar</button>
+                <button class="ghost hidden" id="chat-stop">⏹ Parar</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="tab hidden" id="tab-edit">
             <form id="edit-form" class="grid2">
               <label class="span2">Título<input name="title" /></label>
               <label>Formato<select name="preset" id="e-preset"></select></label>

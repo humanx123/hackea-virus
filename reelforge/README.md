@@ -48,6 +48,7 @@ npm run gui
 Ventana nativa (Electron) con todo lo de la TUI:
 
 - **Proyectos**: lista lateral, asistente de nuevo reel con la base de hooks virales (rellena los huecos `[placeholder]`).
+- **Guía IA (chat)**: conversación con Claude que te lleva por *idea → investigación (WebSearch) → guion → skills → generar*. Hace preguntas con opciones clicables, propone el guion y lo aplica al proyecto con un clic, sugiere skills de las instaladas o del catálogo y, si aceptas, clona el repo, instala la skill y la añade al pipeline; al final lanza la generación. Claude sólo sugiere: nada se instala ni se ejecuta sin tu clic. La conversación se guarda en `chat.json` del proyecto.
 - **Vista previa en vivo**: la composición HyperFrames se carga escalada al formato (9:16, 1:1…) y se controla con play/pausa y una barra para recorrer la línea de tiempo GSAP.
 - **Contenido**: edita título, formato, tema, hook, guion y CTA; guarda datos o regenera la plantilla.
 - **IA + skills**: elige skills del catálogo como pipeline y genera con Claude (mejorar, reconstruir, subtítulos karaoke o instrucción libre).

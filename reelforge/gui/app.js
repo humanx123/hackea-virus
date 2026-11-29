@@ -8,7 +8,7 @@ const h = (tag, attrs = {}, ...kids) => {
     else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
     else if (v !== false && v != null) el.setAttribute(k, v === true ? '' : v);
   }
-  for (const k of kids.flat()) if (k != null) el.append(k instanceof Node ? k : String(k));
+  for (const k of kids.flat()) if (k != null && k !== false && k !== '') el.append(k instanceof Node ? k : String(k));
   return el;
 };
 const call = (ch, ...a) => window.rf.invoke(ch, ...a);
@@ -112,6 +112,22 @@ $('#new-form').addEventListener('submit', async (e) => {
   } catch (err) { fail(err); }
 });
 
+// Minimal project, then the guide chat does the rest (idea → research → script → skills → generate).
+$('#new-chat').onclick = async () => {
+  const f = $('#new-form');
+  const data = Object.fromEntries(new FormData(f));
+  data.title = data.title.trim() || 'Nuevo reel';
+  data.duration = Number(data.duration);
+  try {
+    const dir = await call('project:create', data);
+    f.reset();
+    await loadProjects();
+    await openProject(dir);
+    selectTab('chat');
+    $('#chat-input').focus();
+  } catch (err) { fail(err); }
+};
+
 $('#open-hooks').onclick = async () => {
   const panel = $('#hooks-panel');
   panel.classList.toggle('hidden');
@@ -170,6 +186,7 @@ async function openProject(dir) {
     state.current = info;
     renderProjectList();
     renderProject(true);
+    loadChat(dir);
   } catch (e) { fail(e); }
 }
 
@@ -189,10 +206,11 @@ function renderProject(reloadFrame) {
 $('#p-open-folder').onclick = () => call('shell:open', state.current.dir);
 $('#p-open-html').onclick = () => call('shell:open', state.current.dir + '\\index.html');
 
-$$('.tabs button').forEach((b) => (b.onclick = () => {
-  $$('.tabs button').forEach((x) => x.classList.toggle('active', x === b));
-  $$('.tab').forEach((t) => t.classList.toggle('hidden', t.id !== `tab-${b.dataset.tab}`));
-}));
+function selectTab(name) {
+  $$('.tabs button').forEach((x) => x.classList.toggle('active', x.dataset.tab === name));
+  $$('.tab').forEach((t) => t.classList.toggle('hidden', t.id !== `tab-${name}`));
+}
+$$('.tabs button').forEach((b) => (b.onclick = () => selectTab(b.dataset.tab)));
 
 async function saveProject(regen) {
   const data = Object.fromEntries(new FormData($('#edit-form')));
@@ -400,6 +418,284 @@ async function toggleSkill(s) {
 }
 $('#sync-skills').onclick = async () => { await task('run:syncSkills'); state.hooks = null; loadSkills(); };
 $('#run-doctor').onclick = () => task('run:doctor');
+
+// ── guided chat ──
+// The main process runs `claude -p` per turn and streams `chat:event`s; replies end with ```rf-action
+// JSON blocks that become cards here. Nothing is installed or generated until the user clicks.
+const chat = { dir: null, messages: [], stage: 'idea', stages: [], busy: null, live: null };
+const ACTION_RE = /```rf-action[^\S\n]*\n[\s\S]*?```/g;
+const visibleText = (t) => {
+  t = t.replace(ACTION_RE, '');
+  const open = t.indexOf('```rf-action');
+  if (open !== -1) t = t.slice(0, open);
+  return t.replace(/\n{3,}/g, '\n\n').trimEnd();
+};
+const QUICK = [
+  'Tengo una idea, ayúdame a pulirla',
+  'Investiga qué funciona ahora en mi nicho',
+  'Escribe un guion para este proyecto',
+  '¿Qué skills me recomiendas para este reel?',
+];
+const TOOL_ICON = { WebSearch: '🔎', WebFetch: '🌐', Read: '📖', Glob: '🗂', Grep: '🔍' };
+
+// Tiny, safe markdown: paragraphs, "- " lists, headings, **bold** and `code`; everything is text nodes.
+function inline(text) {
+  const out = [];
+  for (const part of text.split(/(\*\*[^*]+\*\*|`[^`]+`)/)) {
+    if (!part) continue;
+    if (part.startsWith('**') && part.endsWith('**')) out.push(h('b', {}, part.slice(2, -2)));
+    else if (part.startsWith('`') && part.endsWith('`')) out.push(h('code', {}, part.slice(1, -1)));
+    else out.push(part);
+  }
+  return out;
+}
+function md(text) {
+  const box = h('div', { class: 'md' });
+  for (const block of String(text || '').split(/\n{2,}/)) {
+    const lines = block.split('\n');
+    if (lines.every((l) => /^\s*([-*•]|\d+[.)])\s+/.test(l))) {
+      const ordered = /^\s*\d/.test(lines[0]);
+      box.append(h(ordered ? 'ol' : 'ul', {}, lines.map((l) => h('li', {}, inline(l.replace(/^\s*([-*•]|\d+[.)])\s+/, ''))))));
+    } else if (/^#{1,4}\s/.test(lines[0]) && lines.length === 1) {
+      box.append(h('h4', {}, inline(lines[0].replace(/^#+\s*/, ''))));
+    } else {
+      box.append(h('p', {}, lines.flatMap((l, i) => (i ? [h('br'), ...inline(l)] : inline(l)))));
+    }
+  }
+  return box;
+}
+
+async function loadChat(dir) {
+  try {
+    const c = await call('chat:get', dir);
+    Object.assign(chat, { dir, messages: c.messages, stage: c.stage, stages: c.stages, live: null });
+    renderChat();
+  } catch (e) { fail(e); }
+}
+
+function renderStages() {
+  const idx = chat.stages.findIndex(([k]) => k === chat.stage);
+  $('#chat-stages').replaceChildren(...chat.stages.map(([k, label], i) =>
+    h('li', { class: i < idx ? 'done' : i === idx ? 'now' : '' }, h('span', {}, i < idx ? '✓' : String(i + 1)), label)));
+}
+
+function renderChat() {
+  renderStages();
+  const box = $('#chat-msgs');
+  const nodes = chat.messages.map((m, mi) => bubble(m, mi));
+  if (!chat.messages.length) {
+    nodes.push(h('div', { class: 'msg assistant intro' },
+      md('¡Hola! Soy tu guía para este reel. Vamos paso a paso: **idea → investigación → guion → skills → generar**.\n\nCuéntame de qué va el video, para quién es y en qué plataforma lo publicarás. Yo investigo, te propongo el guion y te sugiero qué skills usar (e instalo las que falten si me lo confirmas).')));
+  }
+  if (chat.live) nodes.push(chat.live.el);
+  box.replaceChildren(...nodes);
+  $('#chat-chips').replaceChildren(...(chat.messages.length ? [] : QUICK.map((q) => h('button', { class: 'chip', onclick: () => sendChat(q) }, q))));
+  setBusy(chat.busy);
+  box.scrollTop = box.scrollHeight;
+}
+
+function bubble(m, mi) {
+  const el = h('div', { class: `msg ${m.role}` }, m.role === 'user' ? h('div', { class: 'plain' }, m.text) : md(m.text));
+  if (m.role === 'assistant') (m.actions || []).forEach((a, ai) => el.append(actionCard(a, mi, ai)));
+  if (m.cost) el.append(h('div', { class: 'cost' }, `$${m.cost.toFixed(3)}`));
+  return el;
+}
+
+function setBusy(id) {
+  chat.busy = id;
+  $('#chat-send').disabled = !!id;
+  $('#chat-stop').classList.toggle('hidden', !id);
+  $$('#chat-msgs .act button').forEach((b) => (b.disabled = !!id || b.dataset.locked === '1'));
+}
+
+async function sendChat(text) {
+  text = String(text || '').trim();
+  if (!text || chat.busy || !chat.dir) return;
+  $('#chat-input').value = '';
+  chat.messages.push({ role: 'user', text, ts: Date.now() });
+  const status = h('div', { class: 'status' }, 'pensando…');
+  const body = h('div', { class: 'plain' });
+  chat.live = { el: h('div', { class: 'msg assistant live' }, body, status), body, status, text: '', dir: chat.dir };
+  renderChat();
+  try {
+    setBusy(await call('chat:send', chat.dir, text));
+  } catch (e) { chat.live = null; fail(e); renderChat(); }
+}
+
+window.rf.onChat((p) => {
+  const live = chat.live;
+  if (!live || (chat.busy && p.id !== chat.busy)) return;
+  const box = $('#chat-msgs');
+  const stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 40;
+  if (p.kind === 'delta') {
+    live.text += p.text;
+    live.body.textContent = visibleText(live.text);
+    live.status.textContent = live.text.includes('```rf-action') ? 'preparando opciones…' : 'escribiendo…';
+  } else if (p.kind === 'break') {
+    if (live.text) live.text += '\n\n';
+  } else if (p.kind === 'tool') {
+    for (const t of p.tools) {
+      const line = `${TOOL_ICON[t.name] || '⚙'} ${t.name}${t.hint ? ': ' + t.hint : ''}`;
+      live.status.textContent = line;
+      logLine(`[chat] ${line}`);
+    }
+  } else if (p.kind === 'done') {
+    chat.live = null;
+    chat.busy = null;
+    if (live.dir === chat.dir) {
+      chat.messages.push(p.message);
+      chat.stage = p.stage;
+    }
+    renderChat();
+    return;
+  } else if (p.kind === 'error') {
+    chat.live = null;
+    chat.busy = null;
+    renderChat();
+    const last = chat.messages[chat.messages.length - 1];
+    $('#chat-msgs').append(h('div', { class: 'msg error' }, `✖ ${p.text}`,
+      last?.role === 'user' ? h('button', { class: 'ghost small', onclick: () => { chat.messages.pop(); sendChat(last.text); } }, 'Reintentar') : null));
+    logLine(`✖ chat: ${p.text}`, 'err');
+    return;
+  }
+  if (stick) box.scrollTop = box.scrollHeight;
+});
+
+$('#chat-send').onclick = () => sendChat($('#chat-input').value);
+$('#chat-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(e.target.value); }
+});
+$('#chat-stop').onclick = () => chat.busy && call('task:cancel', chat.busy);
+$('#chat-reset').onclick = async () => {
+  if (chat.busy || !chat.dir) return;
+  const c = await call('chat:reset', chat.dir);
+  Object.assign(chat, { messages: c.messages, stage: c.stage, live: null });
+  renderChat();
+  toast('Conversación reiniciada');
+};
+
+// ── action cards ──
+const findSkill = (id) => {
+  for (const r of state.skills) for (const s of r.skills) if (s.id === id || s.name === id) return { r, s };
+  return null;
+};
+const skillStatus = ({ r, s }) => (s.installed ? ['instalada', 'ok'] : r.cloned ? ['sin instalar', 'warn'] : ['requiere clonar', 'no']);
+
+async function markAction(mi, ai, done) {
+  const a = chat.messages[mi]?.actions?.[ai];
+  if (a) a.done = done;
+  await call('chat:mark', chat.dir, mi, ai, done).catch(() => {});
+}
+
+// Clones missing repos, installs missing skills and adds them to the pipeline. Returns the ids added.
+async function installAndUse(ids, install) {
+  const found = ids.map(findSkill).filter(Boolean);
+  for (const repo of new Set(found.filter((f) => !f.r.cloned).map((f) => f.r.repo))) {
+    const r = await task('skills:cloneRepo', repo);
+    if (r.status !== 'ok') throw new Error(`no se pudo clonar ${repo}`);
+  }
+  state.skills = await call('skills:list');
+  const fresh = ids.map(findSkill).filter(Boolean);
+  if (install) {
+    for (const { s } of fresh.filter((f) => !f.s.installed)) logLine(`✔ ${s.name} enlazada en ${await call('skills:install', s.id)}`, 'ok');
+    state.skills = await call('skills:list');
+  }
+  const set = new Set(state.current.meta.pipeline || []);
+  fresh.forEach(({ s }) => set.add(s.id));
+  state.current = await call('project:save', state.current.dir, { pipeline: [...set] }, false);
+  renderPipeline();
+  if (!$('#view-skills').classList.contains('hidden')) renderSkills();
+  return fresh.map(({ s }) => s.labelEs || s.name);
+}
+
+function actionCard(a, mi, ai) {
+  const done = a.done;
+  const card = h('div', { class: `act ${a.type}${done ? ' is-done' : ''}` });
+  const btn = (label, cls, fn) => {
+    const b = h('button', { class: cls, onclick: async () => {
+      setBusy('action');
+      try { await fn(); } catch (e) { fail(e); }
+      if (chat.busy === 'action') setBusy(null);
+    } }, label);
+    if (done) { b.disabled = true; b.dataset.locked = '1'; }
+    return b;
+  };
+  const doneNote = (t) => done && h('div', { class: 'done-note' }, `✓ ${typeof done === 'string' ? done : t}`);
+  // After a click the card locks and the chat continues on its own with a short follow-up.
+  const finish = async (note, followUp) => {
+    await markAction(mi, ai, note);
+    setBusy(null);
+    renderChat();
+    if (followUp) sendChat(followUp);
+  };
+
+  if (a.type === 'ask') {
+    card.append(h('div', { class: 'q' }, a.question || ''),
+      h('div', { class: 'row wrap' }, (a.options || []).map((o) => btn(o, done === o ? 'primary small' : 'ghost small', () => finish(o, o)))));
+  } else if (a.type === 'suggest_skills') {
+    const items = (a.skills || []).map((id) => ({ id, f: findSkill(id) }));
+    const known = items.filter((i) => i.f).map((i) => i.f.s.id);
+    const needsWork = items.some((i) => i.f && !i.f.s.installed);
+    card.append(h('div', { class: 'q' }, '🧩 Skills sugeridas'), a.reason && h('div', { class: 'muted tiny' }, a.reason),
+      h('div', { class: 'skill-chips' }, items.map(({ id, f }) => {
+        if (!f) return h('span', { class: 'badge no', title: 'no está en el catálogo' }, `${id} · desconocida`);
+        const [st, cls] = skillStatus(f);
+        return h('span', { class: `badge ${cls}`, title: f.r.repo }, `${f.s.labelEs || f.s.name} · ${st}`);
+      })),
+      doneNote('hecho') || h('div', { class: 'row wrap' },
+        btn(needsWork ? '⇣ Instalar y usar' : '✔ Usar en el pipeline', 'primary small', async () => {
+          const names = await installAndUse(known, true);
+          await finish('instaladas y añadidas al pipeline', `Listo: ${names.join(', ')} ya están instaladas y en el pipeline del proyecto. Sigamos.`);
+        }),
+        needsWork && btn('Sólo añadir al pipeline', 'ghost small', async () => {
+          const names = await installAndUse(known, false);
+          await finish('añadidas al pipeline', `Añadí al pipeline (sin instalarlas en Claude Code): ${names.join(', ')}. Sigamos.`);
+        }),
+        btn('No, gracias', 'ghost small', () => finish('descartadas', 'Prefiero no usar esas skills. Sugiéreme otra opción o sigamos sin ellas.'))));
+  } else if (a.type === 'suggest_repo') {
+    const r = state.skills.find((x) => x.repo === a.repo);
+    card.append(h('div', { class: 'q' }, `📦 Repo: ${a.repo}`), a.reason && h('div', { class: 'muted tiny' }, a.reason),
+      r?.cloned && !done ? h('div', { class: 'done-note' }, '✓ ya está clonado') : doneNote('clonado') || h('div', { class: 'row' },
+        btn('⇣ Clonar repo', 'primary small', async () => {
+          const res = await task('skills:cloneRepo', a.repo);
+          if (res.status !== 'ok') throw new Error(`no se pudo clonar ${a.repo}`);
+          state.skills = await call('skills:list');
+          renderPipeline();
+          await finish('clonado', `Ya cloné ${a.repo}. ¿Qué skills de ese repo me recomiendas para este reel?`);
+        }),
+        btn('No', 'ghost small', () => finish('descartado', 'No quiero clonar ese repo, sigamos con lo instalado.'))));
+  } else if (a.type === 'script') {
+    const lines = Array.isArray(a.script) ? a.script : String(a.script || '').split('\n').filter(Boolean);
+    card.append(h('div', { class: 'q' }, `🎬 Guion${a.title ? ': ' + a.title : ''}${a.duration ? ` · ${a.duration}s` : ''}`),
+      h('div', { class: 'script' },
+        a.hook && h('div', {}, h('span', { class: 'tag' }, 'HOOK'), a.hook),
+        ...lines.map((l) => h('div', {}, l)),
+        a.cta && h('div', {}, h('span', { class: 'tag' }, 'CTA'), a.cta)),
+      doneNote('aplicado al proyecto') || h('div', { class: 'row wrap' },
+        btn('✔ Aplicar al proyecto', 'primary small', async () => {
+          state.current = await call('chat:applyScript', chat.dir, a);
+          renderProject(true);
+          loadProjects();
+          toast('✔ Guion aplicado y plantilla regenerada');
+          await finish('aplicado al proyecto', 'Apliqué el guion al proyecto. ¿Qué skills me recomiendas para animarlo?');
+        }),
+        btn('✎ Pedir cambios', 'ghost small', () => { const i = $('#chat-input'); i.value = 'Cambia el guion: '; i.focus(); })));
+  } else if (a.type === 'generate') {
+    const pipe = state.current?.meta.pipeline || [];
+    card.append(h('div', { class: 'q' }, `✨ Generar animación · modo ${a.mode || 'enhance'}`),
+      a.instructions && h('div', { class: 'muted tiny' }, a.instructions),
+      h('div', { class: 'muted tiny' }, `Pipeline: ${pipe.length ? pipe.map((id) => findSkill(id)?.s.name || id).join(', ') : '(vacío)'}`),
+      doneNote('generado') || h('div', { class: 'row' },
+        btn('✨ Generar ahora', 'primary small', async () => {
+          const r = await task('run:generate', chat.dir, { mode: a.mode || 'enhance', instructions: a.instructions || '' });
+          if (r.status !== 'ok') throw new Error('la generación no terminó bien (mira el registro)');
+          await refresh();
+          loadFrame();
+          await finish('generado', 'Ya generé la animación y la estoy viendo en la vista previa. ¿Qué ajustes propones?');
+        })));
+  }
+  return card;
+}
 
 // ── boot ──
 (async () => {

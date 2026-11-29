@@ -8,4 +8,5 @@ contextBridge.exposeInMainWorld('rf', {
     ipcRenderer.on('task:line', (_e, p) => fn('line', p));
     ipcRenderer.on('task:end', (_e, p) => fn('end', p));
   },
+  onChat: (fn) => ipcRenderer.on('chat:event', (_e, p) => fn(p)),
 });
